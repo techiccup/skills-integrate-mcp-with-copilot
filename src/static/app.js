@@ -1,9 +1,9 @@
 document.addEventListener("DOMContentLoaded", () => {
   const activitiesList = document.getElementById("activities-list");
-  const activitySelect = document.getElementById("activity");
   const signupForm = document.getElementById("signup-form");
   const messageDiv = document.getElementById("message");
-  const signupContainer = document.getElementById("signup-container");
+  const signupDialog = document.getElementById("signup-dialog");
+  const signupActivityName = document.getElementById("signup-activity-name");
   const loginButton = document.getElementById("teacher-login-button");
   const studentLoginButton = document.getElementById("student-login-button");
   const studentRegisterButton = document.getElementById("student-register-button");
@@ -29,6 +29,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let teacherAuthenticated = false;
   let currentUser = null;
   let verificationEmail = "";
+  let selectedActivity = null;
 
   function escapeHtml(value) {
     return String(value).replace(/[&<>"']/g, (character) => ({
@@ -44,7 +45,6 @@ document.addEventListener("DOMContentLoaded", () => {
     const response = await fetch("/auth/me");
     currentUser = await response.json();
     teacherAuthenticated = currentUser.role === "teacher";
-    signupContainer.classList.toggle("hidden", !teacherAuthenticated);
     const authenticated = currentUser.authenticated;
     loginButton.classList.toggle("hidden", authenticated);
     studentLoginButton.classList.toggle("hidden", authenticated);
@@ -71,7 +71,6 @@ document.addEventListener("DOMContentLoaded", () => {
 
       // Clear loading message
       activitiesList.innerHTML = "";
-      activitySelect.replaceChildren(new Option("-- Select an activity --", ""));
 
       // Populate activities list
       Object.entries(activities).forEach(([name, details]) => {
@@ -109,20 +108,26 @@ document.addEventListener("DOMContentLoaded", () => {
           <div class="participants-container">
             ${participantsHTML}
           </div>
+          ${
+            teacherAuthenticated
+              ? `<button class="register-btn" data-activity="${escapeHtml(name)}">Register student</button>`
+              : ""
+          }
         `;
 
         activitiesList.appendChild(activityCard);
-
-        // Add option to select dropdown
-        const option = document.createElement("option");
-        option.value = name;
-        option.textContent = name;
-        activitySelect.appendChild(option);
       });
 
       // Add event listeners to delete buttons
       document.querySelectorAll(".delete-btn").forEach((button) => {
         button.addEventListener("click", handleUnregister);
+      });
+      document.querySelectorAll(".register-btn").forEach((button) => {
+        button.addEventListener("click", (event) => {
+          selectedActivity = event.currentTarget.getAttribute("data-activity");
+          signupActivityName.textContent = selectedActivity;
+          signupDialog.showModal();
+        });
       });
     } catch (error) {
       activitiesList.innerHTML =
@@ -179,12 +184,16 @@ document.addEventListener("DOMContentLoaded", () => {
     event.preventDefault();
 
     const email = document.getElementById("email").value;
-    const activity = document.getElementById("activity").value;
+    if (!selectedActivity) {
+      messageDiv.textContent = "Select an activity before registering a student.";
+      messageDiv.className = "error";
+      return;
+    }
 
     try {
       const response = await fetch(
         `/activities/${encodeURIComponent(
-          activity
+          selectedActivity
         )}/signup?email=${encodeURIComponent(email)}`,
         {
           method: "POST",
@@ -197,6 +206,8 @@ document.addEventListener("DOMContentLoaded", () => {
         messageDiv.textContent = result.message;
         messageDiv.className = "success";
         signupForm.reset();
+        signupDialog.close();
+        selectedActivity = null;
 
         // Refresh activities list to show updated participants
         fetchActivities();
@@ -222,6 +233,12 @@ document.addEventListener("DOMContentLoaded", () => {
   loginButton.addEventListener("click", () => {
     loginError.classList.add("hidden");
     loginDialog.showModal();
+  });
+
+  document.getElementById("cancel-signup-button").addEventListener("click", () => {
+    signupDialog.close();
+    signupForm.reset();
+    selectedActivity = null;
   });
 
   document.getElementById("cancel-login-button").addEventListener("click", () => {
