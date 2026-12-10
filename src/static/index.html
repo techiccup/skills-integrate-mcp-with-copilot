@@ -22,6 +22,25 @@
     <main>
       <section id="activities-container">
         <h3>Available Activities</h3>
+        <div id="activity-controls">
+          <div class="filter-control">
+            <label for="activity-search">Search activities:</label>
+            <input id="activity-search" type="search" placeholder="Name, description, or schedule" />
+          </div>
+          <div class="filter-control">
+            <label for="category-filter">Category:</label>
+            <select id="category-filter">
+              <option value="">All categories</option>
+            </select>
+          </div>
+          <div class="filter-control">
+            <label for="activity-sort">Sort by:</label>
+            <select id="activity-sort">
+              <option value="name">Name (A-Z)</option>
+              <option value="time">Start time (earliest first)</option>
+            </select>
+          </div>
+        </div>
         <div id="activities-list">
           <!-- Activities will be loaded here -->
           <p>Loading activities...</p>

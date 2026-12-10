@@ -79,6 +79,30 @@ section h3 {
   color: #1a237e;
 }
 
+#activity-controls {
+  display: grid;
+  grid-template-columns: minmax(200px, 2fr) repeat(2, minmax(160px, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.filter-control label {
+  display: block;
+  margin-bottom: 5px;
+  font-weight: bold;
+}
+
+#activity-controls input,
+#activity-controls select {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 1px solid #bbb;
+  border-radius: 4px;
+  background-color: white;
+  font-size: 16px;
+}
+
 .activity-card {
   display: flex;
   flex-direction: column;
@@ -279,5 +303,9 @@ footer {
     right: 8px;
     left: 8px;
     justify-content: center;
+  }
+
+  #activity-controls {
+    grid-template-columns: 1fr;
   }
 }
