@@ -223,6 +223,16 @@ dialog h3 {
   margin-bottom: 20px;
 }
 
+dialog h4 {
+  margin: 20px 0 12px;
+}
+
+dialog hr {
+  margin: 20px 0;
+  border: 0;
+  border-top: 1px solid #ddd;
+}
+
 .dialog-actions {
   display: flex;
   gap: 8px;
@@ -230,6 +240,14 @@ dialog h3 {
 
 .secondary-button {
   background-color: #555;
+}
+
+dialog .success,
+dialog .error {
+  display: block;
+  margin: 12px 0;
+  padding: 10px;
+  border-radius: 4px;
 }
 
 footer {

@@ -9,9 +9,17 @@ from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
+import hashlib
+import hmac
 import os
+import re
 import secrets
+import smtplib
+import sqlite3
+import ssl
 import time
+from dataclasses import dataclass
+from email.message import EmailMessage
 from pathlib import Path
 from fastapi import Cookie, Depends, Request, Response
 
@@ -25,7 +33,25 @@ app.mount("/static", StaticFiles(directory=os.path.join(Path(__file__).parent,
 
 SESSION_COOKIE = "activity_session"
 SESSION_LIFETIME_SECONDS = 8 * 60 * 60
-sessions: dict[str, tuple[str, float]] = {}
+VERIFICATION_LIFETIME_SECONDS = 15 * 60
+MAX_VERIFICATION_ATTEMPTS = 5
+PASSWORD_HASH_ITERATIONS = 310_000
+DATABASE_PATH = Path(os.getenv(
+    "APP_DATABASE_PATH",
+    str(Path(__file__).with_name("accounts.sqlite3"))
+))
+
+
+@dataclass
+class SessionInfo:
+    role: str
+    expires_at: float
+    name: str
+    email: str
+    student_id: int | None = None
+
+
+sessions: dict[str, SessionInfo] = {}
 
 
 class TeacherLogin(BaseModel):
@@ -33,29 +59,231 @@ class TeacherLogin(BaseModel):
     password: str
 
 
-def current_session(session: str | None) -> str | None:
+class StudentRegistration(BaseModel):
+    name: str
+    email: str
+    password: str
+
+
+class StudentVerification(BaseModel):
+    email: str
+    code: str
+
+
+class StudentEmail(BaseModel):
+    email: str
+
+
+class StudentLogin(BaseModel):
+    email: str
+    password: str
+
+
+class StudentProfileUpdate(BaseModel):
+    name: str
+    email: str
+    current_password: str
+
+
+class StudentPasswordUpdate(BaseModel):
+    current_password: str
+    new_password: str
+
+
+def account_connection() -> sqlite3.Connection:
+    DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(DATABASE_PATH)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS students (
+            id INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            email TEXT NOT NULL UNIQUE,
+            password_salt TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            verified INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS verification_codes (
+            student_id INTEGER PRIMARY KEY REFERENCES students(id) ON DELETE CASCADE,
+            code_hash TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0
+        );
+        """
+    )
+    return connection
+
+
+def hash_password(password: str, salt: bytes | None = None) -> tuple[str, str]:
+    salt = salt or secrets.token_bytes(16)
+    password_hash = hashlib.pbkdf2_hmac(
+        "sha256", password.encode("utf-8"), salt, PASSWORD_HASH_ITERATIONS
+    )
+    return salt.hex(), password_hash.hex()
+
+
+def password_matches(password: str, salt: str, expected_hash: str) -> bool:
+    if len(password) > 256:
+        return False
+    _, password_hash = hash_password(password, bytes.fromhex(salt))
+    return hmac.compare_digest(password_hash, expected_hash)
+
+
+def normalize_email(email: str) -> str:
+    return email.strip().lower()
+
+
+def validate_password(password: str):
+    if len(password) < 12 or len(password) > 256:
+        raise HTTPException(
+            status_code=422,
+            detail="Password must be between 12 and 256 characters"
+        )
+
+
+def validate_student_details(name: str, email: str, password: str | None = None):
+    normalized_name = name.strip()
+    normalized_email = normalize_email(email)
+    if not normalized_name or len(normalized_name) > 100:
+        raise HTTPException(status_code=422, detail="Enter a valid name")
+    if (
+        len(normalized_email) > 254
+        or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalized_email)
+        or not normalized_email.endswith("@mergington.edu")
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Use a valid @mergington.edu school email address"
+        )
+    if password is not None:
+        validate_password(password)
+    return normalized_name, normalized_email
+
+
+def send_verification_email(email: str, name: str, code: str):
+    host = os.getenv("SMTP_HOST")
+    sender = os.getenv("SMTP_FROM_EMAIL")
+    if not host or not sender:
+        raise HTTPException(
+            status_code=503,
+            detail="Email verification is not configured"
+        )
+    try:
+        port = int(os.getenv("SMTP_PORT", "587"))
+    except ValueError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Email verification is not configured correctly"
+        ) from error
+
+    message = EmailMessage()
+    message["Subject"] = "Verify your Mergington student account"
+    message["From"] = sender
+    message["To"] = email
+    message.set_content(
+        f"Hello {name},\n\nYour verification code is {code}. "
+        "It expires in 15 minutes."
+    )
+    try:
+        with smtplib.SMTP(host, port, timeout=10) as smtp:
+            if os.getenv("SMTP_USE_TLS", "true").lower() == "true":
+                smtp.starttls(context=ssl.create_default_context())
+            username = os.getenv("SMTP_USERNAME")
+            password = os.getenv("SMTP_PASSWORD")
+            if username and password:
+                smtp.login(username, password)
+            smtp.send_message(message)
+    except (OSError, smtplib.SMTPException) as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not send the verification email"
+        ) from error
+
+
+def send_new_verification_code(student_id: int, email: str, name: str):
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    send_verification_email(email, name, code)
+    connection = account_connection()
+    try:
+        connection.execute(
+            """
+            INSERT INTO verification_codes (student_id, code_hash, expires_at, attempts)
+            VALUES (?, ?, ?, 0)
+            ON CONFLICT(student_id) DO UPDATE SET
+                code_hash = excluded.code_hash,
+                expires_at = excluded.expires_at,
+                attempts = 0
+            """,
+            (
+                student_id,
+                hashlib.sha256(code.encode("ascii")).hexdigest(),
+                int(time.time()) + VERIFICATION_LIFETIME_SECONDS,
+            ),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def current_session(session: str | None) -> SessionInfo | None:
     if session is None:
         return None
 
     entry = sessions.get(session)
     if entry is None:
         return None
-    role, expires_at = entry
-    if expires_at <= time.time():
+    if entry.expires_at <= time.time():
         sessions.pop(session, None)
         return None
-    return role
+    return entry
+
+
+def create_session(
+    request: Request,
+    response: Response,
+    role: str,
+    name: str,
+    email: str,
+    student_id: int | None = None
+):
+    session = secrets.token_urlsafe(32)
+    sessions[session] = SessionInfo(
+        role=role,
+        expires_at=time.time() + SESSION_LIFETIME_SECONDS,
+        name=name,
+        email=email,
+        student_id=student_id,
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=session,
+        max_age=SESSION_LIFETIME_SECONDS,
+        httponly=True,
+        secure=request.url.scheme == "https",
+        samesite="strict",
+    )
 
 
 def require_teacher(session: str | None = Cookie(default=None, alias=SESSION_COOKIE)):
-    if current_session(session) != "teacher":
+    user = current_session(session)
+    if user is None or user.role != "teacher":
         raise HTTPException(status_code=401, detail="Teacher login required")
 
 
 @app.get("/auth/me")
 def get_current_user(session: str | None = Cookie(default=None, alias=SESSION_COOKIE)):
-    role = current_session(session)
-    return {"authenticated": role is not None, "role": role}
+    user = current_session(session)
+    if user is None:
+        return {"authenticated": False, "role": None}
+    return {
+        "authenticated": True,
+        "role": user.role,
+        "name": user.name,
+        "email": user.email,
+    }
 
 
 @app.post("/auth/teacher/login")
@@ -77,15 +305,8 @@ def teacher_login(
     ):
         raise HTTPException(status_code=401, detail="Invalid username or password")
 
-    session = secrets.token_urlsafe(32)
-    sessions[session] = ("teacher", time.time() + SESSION_LIFETIME_SECONDS)
-    response.set_cookie(
-        key=SESSION_COOKIE,
-        value=session,
-        max_age=SESSION_LIFETIME_SECONDS,
-        httponly=True,
-        secure=request.url.scheme == "https",
-        samesite="strict",
+    create_session(
+        request, response, "teacher", "Teacher", configured_username
     )
     return {"message": "Logged in as teacher"}
 
@@ -103,6 +324,243 @@ def logout(
         samesite="strict",
     )
     return {"message": "Logged out"}
+
+
+@app.post("/auth/student/register", status_code=202)
+def register_student(registration: StudentRegistration):
+    name, email = validate_student_details(
+        registration.name, registration.email, registration.password
+    )
+    salt, password_hash = hash_password(registration.password)
+    connection = account_connection()
+    try:
+        cursor = connection.execute(
+            """
+            INSERT INTO students (name, email, password_salt, password_hash, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (name, email, salt, password_hash, int(time.time())),
+        )
+        student_id = cursor.lastrowid
+        if student_id is None:
+            raise RuntimeError("Student account was created without an identifier")
+        connection.commit()
+    except sqlite3.IntegrityError as error:
+        raise HTTPException(
+            status_code=409,
+            detail="An account already exists for this email"
+        ) from error
+    finally:
+        connection.close()
+
+    try:
+        send_new_verification_code(student_id, email, name)
+    except HTTPException:
+        connection = account_connection()
+        try:
+            connection.execute("DELETE FROM students WHERE id = ?", (student_id,))
+            connection.commit()
+        finally:
+            connection.close()
+        raise
+    return {
+        "message": "Check your school email for a verification code",
+        "email": email,
+    }
+
+
+@app.post("/auth/student/verify")
+def verify_student_email(verification: StudentVerification):
+    email = normalize_email(verification.email)
+    if not re.fullmatch(r"\d{6}", verification.code):
+        raise HTTPException(status_code=400, detail="Invalid or expired verification code")
+
+    connection = account_connection()
+    try:
+        student = connection.execute(
+            "SELECT id, verified FROM students WHERE email = ?", (email,)
+        ).fetchone()
+        if student is None or student["verified"]:
+            raise HTTPException(
+                status_code=400, detail="Invalid or expired verification code"
+            )
+        code = connection.execute(
+            """
+            SELECT code_hash, expires_at, attempts
+            FROM verification_codes WHERE student_id = ?
+            """,
+            (student["id"],),
+        ).fetchone()
+        if code is None or code["expires_at"] <= int(time.time()):
+            connection.execute(
+                "DELETE FROM verification_codes WHERE student_id = ?",
+                (student["id"],),
+            )
+            connection.commit()
+            raise HTTPException(
+                status_code=400, detail="Invalid or expired verification code"
+            )
+        submitted_hash = hashlib.sha256(verification.code.encode("ascii")).hexdigest()
+        if not hmac.compare_digest(submitted_hash, code["code_hash"]):
+            attempts = code["attempts"] + 1
+            if attempts >= MAX_VERIFICATION_ATTEMPTS:
+                connection.execute(
+                    "DELETE FROM verification_codes WHERE student_id = ?",
+                    (student["id"],),
+                )
+            else:
+                connection.execute(
+                    "UPDATE verification_codes SET attempts = ? WHERE student_id = ?",
+                    (attempts, student["id"]),
+                )
+            connection.commit()
+            raise HTTPException(
+                status_code=400, detail="Invalid or expired verification code"
+            )
+        connection.execute(
+            "UPDATE students SET verified = 1 WHERE id = ?", (student["id"],)
+        )
+        connection.execute(
+            "DELETE FROM verification_codes WHERE student_id = ?", (student["id"],)
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    return {"message": "Email verified. You can now log in."}
+
+
+@app.post("/auth/student/resend-verification", status_code=202)
+def resend_student_verification(student_email: StudentEmail):
+    email = normalize_email(student_email.email)
+    connection = account_connection()
+    try:
+        student = connection.execute(
+            "SELECT id, name, verified FROM students WHERE email = ?", (email,)
+        ).fetchone()
+    finally:
+        connection.close()
+    if student is None or student["verified"]:
+        raise HTTPException(
+            status_code=400, detail="Unable to send a verification code"
+        )
+    send_new_verification_code(student["id"], email, student["name"])
+    return {"message": "A new verification code was sent"}
+
+
+@app.post("/auth/student/login")
+def student_login(
+    request: Request,
+    response: Response,
+    credentials: StudentLogin
+):
+    email = normalize_email(credentials.email)
+    connection = account_connection()
+    try:
+        student = connection.execute(
+            """
+            SELECT id, name, email, password_salt, password_hash, verified
+            FROM students WHERE email = ?
+            """,
+            (email,),
+        ).fetchone()
+    finally:
+        connection.close()
+    if (
+        student is None
+        or not student["verified"]
+        or not password_matches(
+            credentials.password,
+            student["password_salt"] if student else secrets.token_hex(16),
+            student["password_hash"] if student else "0" * 64,
+        )
+    ):
+        raise HTTPException(
+            status_code=401, detail="Invalid credentials or email not verified"
+        )
+    create_session(
+        request,
+        response,
+        "student",
+        student["name"],
+        student["email"],
+        student["id"],
+    )
+    return {"message": "Logged in as student"}
+
+
+def require_student(session: str | None = Cookie(default=None, alias=SESSION_COOKIE)):
+    user = current_session(session)
+    if user is None or user.role != "student":
+        raise HTTPException(status_code=401, detail="Student login required")
+    return user
+
+
+@app.patch("/auth/student/profile")
+def update_student_profile(
+    profile: StudentProfileUpdate,
+    user: SessionInfo = Depends(require_student)
+):
+    name, email = validate_student_details(profile.name, profile.email)
+    connection = account_connection()
+    try:
+        student = connection.execute(
+            """
+            SELECT id, password_salt, password_hash FROM students WHERE id = ?
+            """,
+            (user.student_id,),
+        ).fetchone()
+        if student is None or not password_matches(
+            profile.current_password,
+            student["password_salt"] if student else secrets.token_hex(16),
+            student["password_hash"] if student else "0" * 64,
+        ):
+            raise HTTPException(status_code=401, detail="Current password is incorrect")
+        connection.execute(
+            "UPDATE students SET name = ?, email = ? WHERE id = ?",
+            (name, email, user.student_id),
+        )
+        connection.commit()
+    except sqlite3.IntegrityError as error:
+        raise HTTPException(
+            status_code=409, detail="An account already exists for this email"
+        ) from error
+    finally:
+        connection.close()
+
+    user.name = name
+    user.email = email
+    return {"message": "Profile updated", "name": name, "email": email}
+
+
+@app.post("/auth/student/password")
+def update_student_password(
+    password_update: StudentPasswordUpdate,
+    user: SessionInfo = Depends(require_student)
+):
+    validate_password(password_update.new_password)
+    connection = account_connection()
+    try:
+        student = connection.execute(
+            """
+            SELECT id, password_salt, password_hash FROM students WHERE id = ?
+            """,
+            (user.student_id,),
+        ).fetchone()
+        if student is None or not password_matches(
+            password_update.current_password,
+            student["password_salt"] if student else secrets.token_hex(16),
+            student["password_hash"] if student else "0" * 64,
+        ):
+            raise HTTPException(status_code=401, detail="Current password is incorrect")
+        salt, password_hash = hash_password(password_update.new_password)
+        connection.execute(
+            "UPDATE students SET password_salt = ?, password_hash = ? WHERE id = ?",
+            (salt, password_hash, user.student_id),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    return {"message": "Password updated"}
 
 
 # In-memory activity database
