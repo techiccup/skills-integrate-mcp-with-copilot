@@ -5,7 +5,9 @@ A super simple FastAPI application that allows students to view and sign up for 
 ## Features
 
 - View all available extracurricular activities
-- Sign up for activities
+- Sign up for activities as an authenticated teacher
+- View participants without logging in
+- Teacher login and logout
 
 ## Getting Started
 
@@ -15,10 +17,12 @@ A super simple FastAPI application that allows students to view and sign up for 
    pip install fastapi uvicorn
    ```
 
-2. Run the application:
+2. Configure teacher credentials without putting them in source control, then run the application:
 
    ```
-   python app.py
+   export TEACHER_USERNAME=teacher
+   export TEACHER_PASSWORD='use-a-unique-secret'
+   uvicorn app:app --app-dir src --reload
    ```
 
 3. Open your browser and go to:
@@ -30,7 +34,15 @@ A super simple FastAPI application that allows students to view and sign up for 
 | Method | Endpoint                                                          | Description                                                         |
 | ------ | ----------------------------------------------------------------- | ------------------------------------------------------------------- |
 | GET    | `/activities`                                                     | Get all activities with their details and current participant count |
-| POST   | `/activities/{activity_name}/signup?email=student@mergington.edu` | Sign up for an activity                                             |
+| GET    | `/auth/me`                                                        | Check the current login state                                       |
+| POST   | `/auth/teacher/login`                                              | Log in with configured teacher credentials                         |
+| POST   | `/auth/logout`                                                     | Log out                                                             |
+| POST   | `/activities/{activity_name}/signup?email=student@mergington.edu` | Sign up a student (teacher login required)                          |
+| DELETE | `/activities/{activity_name}/unregister?email=student@mergington.edu` | Unregister a student (teacher login required)                    |
+
+The login is held in an HTTP-only, same-site session cookie. Configure
+`TEACHER_USERNAME` and `TEACHER_PASSWORD` through your deployment's secret
+manager; the application does not provide default credentials.
 
 ## Data Model
 
