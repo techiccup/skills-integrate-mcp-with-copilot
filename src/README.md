@@ -5,6 +5,8 @@ A super simple FastAPI application that allows students to view and sign up for 
 ## Features
 
 - View all available extracurricular activities
+- Search activities by name, description, schedule, or category
+- Filter activities by category and sort by name or start time
 - Sign up for activities as an authenticated teacher
 - View participants without logging in
 - Teacher login and logout
@@ -60,6 +62,16 @@ Student accounts are limited to `@mergington.edu` addresses and stored in the
 SQLite database at `src/accounts.sqlite3` by default. Set `APP_DATABASE_PATH`
 to choose a different database location.
 
+## Tests
+
+From the repository root, install the test client dependency and run the suites:
+
+```
+pip install -r requirements-test.txt
+python -m unittest discover -s tests
+node --test tests/test_frontend.js
+```
+
 ## Data Model
 
 The application uses a simple data model with meaningful identifiers:
@@ -67,12 +79,15 @@ The application uses a simple data model with meaningful identifiers:
 1. **Activities** - Uses activity name as identifier:
 
    - Description
+   - Category
    - Schedule
    - Maximum number of participants allowed
    - List of student emails who are signed up
 
-2. **Students** - Uses email as identifier:
+2. **Student accounts** - Stored in SQLite and identified by school email:
    - Name
-   - Grade level
+   - Salted password hash
+   - Email verification status
 
-All data is stored in memory, which means data will be reset when the server restarts.
+Activity and signup data remains in memory and resets when the server restarts.
+Student accounts persist in the configured SQLite database.

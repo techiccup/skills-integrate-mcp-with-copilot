@@ -22,31 +22,47 @@
     <main>
       <section id="activities-container">
         <h3>Available Activities</h3>
+        <div id="activity-controls">
+          <div class="filter-control">
+            <label for="activity-search">Search activities:</label>
+            <input id="activity-search" type="search" placeholder="Name, description, or schedule" />
+          </div>
+          <div class="filter-control">
+            <label for="category-filter">Category:</label>
+            <select id="category-filter">
+              <option value="">All categories</option>
+            </select>
+          </div>
+          <div class="filter-control">
+            <label for="activity-sort">Sort by:</label>
+            <select id="activity-sort">
+              <option value="name">Name (A-Z)</option>
+              <option value="time">Start time (earliest first)</option>
+            </select>
+          </div>
+        </div>
         <div id="activities-list">
           <!-- Activities will be loaded here -->
           <p>Loading activities...</p>
         </div>
       </section>
-
-      <section id="signup-container" class="hidden">
-        <h3>Sign Up for an Activity</h3>
-        <form id="signup-form">
-          <div class="form-group">
-            <label for="email">Student Email:</label>
-            <input type="email" id="email" required placeholder="your-email@mergington.edu" />
-          </div>
-          <div class="form-group">
-            <label for="activity">Select Activity:</label>
-            <select id="activity" required>
-              <option value="">-- Select an activity --</option>
-              <!-- Activity options will be loaded here -->
-            </select>
-          </div>
-          <button type="submit">Sign Up</button>
-        </form>
-        <div id="message" class="hidden"></div>
-      </section>
+      <div id="message" class="hidden" role="status"></div>
     </main>
+
+    <dialog id="signup-dialog">
+      <form id="signup-form">
+        <h3>Register a student</h3>
+        <p>Activity: <strong id="signup-activity-name"></strong></p>
+        <div class="form-group">
+          <label for="email">Student email:</label>
+          <input type="email" id="email" required placeholder="your-email@mergington.edu" />
+        </div>
+        <div class="dialog-actions">
+          <button type="submit">Register student</button>
+          <button id="cancel-signup-button" class="secondary-button" type="button">Cancel</button>
+        </div>
+      </form>
+    </dialog>
 
     <dialog id="login-dialog">
       <form id="teacher-login-form">
