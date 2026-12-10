@@ -4,6 +4,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const messageDiv = document.getElementById("message");
   const signupDialog = document.getElementById("signup-dialog");
   const signupActivityName = document.getElementById("signup-activity-name");
+  const searchInput = document.getElementById("activity-search");
+  const categoryFilter = document.getElementById("category-filter");
+  const sortSelect = document.getElementById("activity-sort");
   const loginButton = document.getElementById("teacher-login-button");
   const studentLoginButton = document.getElementById("student-login-button");
   const studentRegisterButton = document.getElementById("student-register-button");
@@ -30,6 +33,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let currentUser = null;
   let verificationEmail = "";
   let selectedActivity = null;
+  let loadedActivities = {};
 
   function escapeHtml(value) {
     return String(value).replace(/[&<>"']/g, (character) => ({
@@ -63,27 +67,63 @@ document.addEventListener("DOMContentLoaded", () => {
     return { response, result };
   }
 
-  // Function to fetch activities from API
-  async function fetchActivities() {
-    try {
-      const response = await fetch("/activities");
-      const activities = await response.json();
+  function getStartTime(schedule) {
+    const match = schedule.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+    if (!match) {
+      return Number.MAX_SAFE_INTEGER;
+    }
 
-      // Clear loading message
-      activitiesList.innerHTML = "";
+    let hours = Number(match[1]) % 12;
+    if (match[3].toUpperCase() === "PM") {
+      hours += 12;
+    }
+    return hours * 60 + Number(match[2]);
+  }
 
-      // Populate activities list
-      Object.entries(activities).forEach(([name, details]) => {
-        const activityCard = document.createElement("div");
-        activityCard.className = "activity-card";
+  function renderActivities() {
+    const query = searchInput.value.trim().toLocaleLowerCase();
+    const category = categoryFilter.value;
+    const activities = Object.entries(loadedActivities).filter(([name, details]) => {
+      const matchesCategory = !category || details.category === category;
+      const searchableText = [
+        name,
+        details.description,
+        details.schedule,
+        details.category,
+      ].join(" ").toLocaleLowerCase();
+      return matchesCategory && searchableText.includes(query);
+    });
 
-        const spotsLeft =
-          details.max_participants - details.participants.length;
+    activities.sort(([firstName, firstActivity], [secondName, secondActivity]) => {
+      if (sortSelect.value === "time") {
+        const timeDifference =
+          getStartTime(firstActivity.schedule) -
+          getStartTime(secondActivity.schedule);
+        if (timeDifference !== 0) {
+          return timeDifference;
+        }
+      }
+      return firstName.localeCompare(secondName, undefined, { sensitivity: "base" });
+    });
 
-        // Create participants HTML with delete icons instead of bullet points
-        const participantsHTML =
-          details.participants.length > 0
-            ? `<div class="participants-section">
+    activitiesList.replaceChildren();
+    if (activities.length === 0) {
+      const emptyState = document.createElement("p");
+      emptyState.textContent = "No activities match your search and filters.";
+      activitiesList.appendChild(emptyState);
+      return;
+    }
+
+    activities.forEach(([name, details]) => {
+      const activityCard = document.createElement("div");
+      activityCard.className = "activity-card";
+
+      const spotsLeft =
+        details.max_participants - details.participants.length;
+
+      const participantsHTML =
+        details.participants.length > 0
+          ? `<div class="participants-section">
               <h5>Participants:</h5>
               <ul class="participants-list">
                 ${details.participants
@@ -98,11 +138,12 @@ document.addEventListener("DOMContentLoaded", () => {
                   .join("")}
               </ul>
             </div>`
-            : `<p><em>No participants yet</em></p>`;
+          : `<p><em>No participants yet</em></p>`;
 
-        activityCard.innerHTML = `
+      activityCard.innerHTML = `
           <h4>${escapeHtml(name)}</h4>
           <p>${escapeHtml(details.description)}</p>
+          <p><strong>Category:</strong> ${escapeHtml(details.category)}</p>
           <p><strong>Schedule:</strong> ${escapeHtml(details.schedule)}</p>
           <p><strong>Availability:</strong> ${spotsLeft} spots left</p>
           <div class="participants-container">
@@ -115,20 +156,43 @@ document.addEventListener("DOMContentLoaded", () => {
           }
         `;
 
-        activitiesList.appendChild(activityCard);
-      });
+      activitiesList.appendChild(activityCard);
+    });
 
-      // Add event listeners to delete buttons
-      document.querySelectorAll(".delete-btn").forEach((button) => {
-        button.addEventListener("click", handleUnregister);
+    document.querySelectorAll(".delete-btn").forEach((button) => {
+      button.addEventListener("click", handleUnregister);
+    });
+    document.querySelectorAll(".register-btn").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        selectedActivity = event.currentTarget.getAttribute("data-activity");
+        signupActivityName.textContent = selectedActivity;
+        signupDialog.showModal();
       });
-      document.querySelectorAll(".register-btn").forEach((button) => {
-        button.addEventListener("click", (event) => {
-          selectedActivity = event.currentTarget.getAttribute("data-activity");
-          signupActivityName.textContent = selectedActivity;
-          signupDialog.showModal();
-        });
+    });
+  }
+
+  // Function to fetch activities from API
+  async function fetchActivities() {
+    try {
+      const response = await fetch("/activities");
+      if (!response.ok) {
+        throw new Error("Unable to load activities");
+      }
+      loadedActivities = await response.json();
+      const selectedCategory = categoryFilter.value;
+      const categories = [...new Set(
+        Object.values(loadedActivities).map((activity) => activity.category)
+      )].sort((first, second) =>
+        first.localeCompare(second, undefined, { sensitivity: "base" })
+      );
+      categoryFilter.replaceChildren(new Option("All categories", ""));
+      categories.forEach((category) => {
+        categoryFilter.add(new Option(category, category));
       });
+      if (categories.includes(selectedCategory)) {
+        categoryFilter.value = selectedCategory;
+      }
+      renderActivities();
     } catch (error) {
       activitiesList.innerHTML =
         "<p>Failed to load activities. Please try again later.</p>";
@@ -479,6 +543,10 @@ document.addEventListener("DOMContentLoaded", () => {
       console.error("Error logging out:", error);
     }
   });
+
+  searchInput.addEventListener("input", renderActivities);
+  categoryFilter.addEventListener("change", renderActivities);
+  sortSelect.addEventListener("change", renderActivities);
 
   // Initialize app
   refreshAuthentication()

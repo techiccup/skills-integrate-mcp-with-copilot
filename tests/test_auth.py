@@ -217,6 +217,11 @@ class AuthenticationTests(unittest.TestCase):
     def test_students_cannot_manage_activity_signups(self):
         activities = self.client.get("/activities").json()
         self.assertIn("GitHub Skills", activities)
+        categories = {activity["category"] for activity in activities.values()}
+        self.assertEqual(
+            categories,
+            {"Academics", "Arts", "Games", "Sports", "Technology"},
+        )
         self.register_and_verify()
         self.assertEqual(self.login_student().status_code, 200)
         response = self.client.post(
